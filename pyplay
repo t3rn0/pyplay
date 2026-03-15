@@ -1,0 +1,154 @@
+#!/bin/sh
+
+die () {
+    echo "$*" >&2
+    exit 1
+}
+
+PYPLAY_DIR=${PYPLAY_DIR-"$HOME/.pyplay"}
+PYPLAY_WORKSPACE=${PYPLAY_WORKSPACE-"$PYPLAY_DIR/ws"}
+PYPLAY_VENV_DIR=${PYPLAY_VENV_DIR-"${PYPLAY_WORKSPACE}/.venv"}
+# TODO create automatically another requirements file if venv is specified
+PYPLAY_REQUIREMENTS_FILE=${PYPLAY_REQUIREMENTS_FILE-"${PYPLAY_WORKSPACE}/requirements.txt"}
+COUNT_FILE=${PYPLAY_DIR}/count
+PLAYS_FILE=${PYPLAY_DIR}/plays
+FZF=${FZF_PATH-"fzf"}
+PYTHON=${PYTHON-"python3"}
+
+next_play_name() {
+    if type uuidgen 2>&1 > /dev/null; then
+        uuidgen
+    elif test -f /proc/sys/kernel/random/uuid; then
+        cat /proc/sys/kernel/random/uuid
+    else
+        n=$( cat "$COUNT_FILE" )
+        echo "$(( n + 1 ))" > "$COUNT_FILE"
+        echo "play$(( n + 1 ))"
+    fi
+}
+
+last_play_name() {
+    test -f "$PLAYS_FILE" && tail -n1 "$PLAYS_FILE"
+}
+
+new_play() {
+    if test -z "$1"; then
+        exist=false
+        name="$(next_play_name)"
+    elif test -d "$PYPLAY_WORKSPACE/$1"; then
+        exist=true
+        name="$1"
+    else
+        exist=false
+        name="$1"
+    fi
+
+    if test "$exist" = false; then
+        mkdir -p "$PYPLAY_WORKSPACE/$name"  && cat > "$PYPLAY_WORKSPACE/$name/main.py" <<- EOF
+print("Hello")
+EOF
+        echo "$name" >> "$PLAYS_FILE"
+    fi
+
+    while true; do
+        (cd "$PYPLAY_WORKSPACE" &&
+            . "$PYPLAY_VENV_DIR/bin/activate" &&
+            "$EDITOR" "$name/main.py" &&
+            python "$name/main.py") && break
+        printf "edit further? y/n [y]: "; read ans;
+        test "${ans:-y}" = "y" || break
+    done;
+}
+
+add_dep() {
+    (. "$PYPLAY_VENV_DIR/bin/activate" && python -m pip install "$@" && python -m pip freeze > "$PYPLAY_REQUIREMENTS_FILE")
+}
+
+view_plays() {
+    type "$FZF" 2>&1 > /dev/null ||
+        die "`view` requires fzf installed on your PATH, check out https://github.com/junegunn/fzf for installation guidelines"
+
+    export PYPLAY_WORKSPACE
+    if test -f "$PLAYS_FILE"; then 
+        name=$(fzf --preview='cat "$PYPLAY_WORKSPACE"/{}/main.py' < "$PLAYS_FILE")
+        test -n "$name" && new_play "$name"
+    else
+        echo "no plays exist"
+    fi
+}
+
+clean() {
+    printf "remove pyplay folder manually:\n\t$ rm -rf '$PYPLAY_DIR'\n"
+}
+
+usage() {
+    cat <<EOF
+usage: pyplay [command] [args]
+
+commands:
+  (no args)      create and run a new play
+  <name>         create or open a play by name
+  last           reopen the last play
+  add <pkg>...   install packages into the pyplay venv
+  view           browse plays with fzf
+  init           initialize workspace and venv
+  clean          show removal instructions
+  help           show this message
+
+environment:
+  EDITOR                 editor to use (required)
+  PYPLAY_DIR             base directory (default: ~/.pyplay)
+  PYPLAY_WORKSPACE       workspace directory (default: \$PYPLAY_DIR/ws)
+  PYPLAY_VENV_DIR        venv directory (default: \$PYPLAY_WORKSPACE/.venv)
+  PYPLAY_REQUIREMENTS_FILE  requirements file path
+  PYTHON                 python binary (default: python3)
+EOF
+}
+
+init() {
+    test -d "$PYPLAY_WORKSPACE" || { mkdir -p "$PYPLAY_WORKSPACE" || die "could not initialize pyplay workspace directory"; }
+    printf "PYPLAY_WORKSPACE=$PYPLAY_WORKSPACE\n"
+    test -d "$PYPLAY_VENV_DIR" || $PYTHON -m venv "$PYPLAY_VENV_DIR"
+    printf "PYPLAY_VENV_DIR=$PYPLAY_VENV_DIR\n"
+}
+
+check_init() {
+    test -d "$PYPLAY_WORKSPACE" || die "$PYPLAY_WORKSPACE does not exist. Run \`pyplay init\`"
+    test -d "$PYPLAY_VENV_DIR" || die "$PYPLAY_VENV_DIR does not exist. Run \`pyplay init\`"
+    test -z "$EDITOR" && die "EDITOR environment variable is unset but required for pyplay\nPick your favorite editor and set it as an EDITOR environment variable please"
+
+}
+
+opt="$1"
+case "$opt" in
+    init|clean|help|--help|-h) ;;
+    *) check_init ;;
+esac
+
+case "$opt" in
+init)
+    init
+    ;;
+clean)
+    clean
+    ;;
+help|--help|-h)
+    usage
+    ;;
+last)
+    new_play "$( last_play_name )"
+    ;;
+add)
+    shift
+    add_dep "$@"
+    ;;
+view)
+    view_plays
+    ;;
+"")
+    new_play
+    ;;
+*)
+    new_play "$opt"
+    ;;
+esac
